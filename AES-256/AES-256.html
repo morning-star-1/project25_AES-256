@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AES-256 (AES-GCM) Encrypt/Decrypt</title>
+  <style>
+    :root {
+      --bg: #f5f1e7;
+      --bg-accent: #eef3ea;
+      --card: #ffffff;
+      --text: #1f2428;
+      --muted: #4f5963;
+      --border: #d7d2c7;
+      --primary: #1f6f50;
+      --primary-hover: #185a41;
+      --ok: #11603a;
+      --err: #9e1c1c;
+      --shadow: 0 12px 30px rgba(20, 20, 20, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Trebuchet MS", "Lucida Sans Unicode", "Lucida Grande", sans-serif;
+      max-width: 960px;
+      margin: 32px auto;
+      padding: 0 16px 28px;
+      background: radial-gradient(circle at 15% 10%, var(--bg-accent), var(--bg) 55%, #f1f4f9 100%);
+      color: var(--text);
+    }
+    h1 { font-size: 1.6rem; margin: 0 0 16px; letter-spacing: 0.2px; }
+    .card { border: 1px solid var(--border); border-radius: 16px; padding: 18px; background: var(--card); box-shadow: var(--shadow); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    label { display:block; margin: 12px 0 6px; font-weight: 600; }
+    textarea, input, output {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #ffffff;
+      color: var(--text);
+      font-size: 0.98rem;
+    }
+    textarea { min-height: 160px; resize: vertical; }
+    #cipher { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.93rem; }
+    .status {
+      display: block;
+      min-height: 42px;
+      padding: 10px 12px;
+      border-style: dashed;
+      background: #faf9f6;
+      margin-bottom: 6px;
+      line-height: 1.4;
+    }
+    .status.ok { color: var(--ok); border-color: #b7dec8; background: #f1faf4; }
+    .status.err { color: var(--err); border-color: #e7b0b0; background: #fff5f5; }
+    .row { display:flex; gap:10px; flex-wrap: wrap; margin-top: 14px; }
+    button {
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #f8f6f1;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { background: #efede6; }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #ffffff; }
+    button.primary:hover { background: var(--primary-hover); }
+    button:focus-visible { outline: 3px solid #d0a545; outline-offset: 2px; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .hint { color: var(--muted); font-size: 0.95rem; margin-top: 8px; line-height: 1.45; }
+    code { background:#f2f2f2; padding:2px 6px; border-radius:6px; }
+    @media (max-width: 760px) {
+      body { margin: 20px auto; }
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <h1>AES-256 Cipher (AES-GCM) UI</h1>
+
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label for="plain">Plaintext</label>
+        <textarea id="plain" placeholder="Type plaintext here..."></textarea>
+
+        <label for="password">Password</label>
+        <input id="password" type="password" placeholder="Enter a password" />
+
+        <label for="iterations">PBKDF2 iterations</label>
+        <input id="iterations" type="number" value="200000" min="10000" step="1000" />
+        <div class="hint">
+          Higher = slower but stronger against guessing. 200k is a decent modern baseline.
+        </div>
+      </div>
+
+      <div>
+        <label for="cipher">Ciphertext package</label>
+        <textarea id="cipher" placeholder="Encrypted output will appear here (JSON + base64)..."></textarea>
+
+        <label for="status">Status</label>
+        <output id="status" class="status ok" role="status" aria-live="polite">Ready.</output>
+        <div class="hint">
+          The ciphertext is a JSON “package” containing <code>salt</code>, <code>iv</code>, <code>iter</code>, <code>ct</code>.
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <button id="encBtn" class="primary" type="button">Encrypt →</button>
+      <button id="decBtn" class="primary" type="button">Decrypt →</button>
+      <button id="swapBtn" type="button">Swap</button>
+      <button id="copyBtn" type="button">Copy Ciphertext</button>
+      <button id="clearBtn" type="button">Clear</button>
+    </div>
+
+    <div class="hint">
+      Uses <b>AES-GCM 256-bit</b> with a key derived from your password via <b>PBKDF2-SHA-256</b>.
+      If you decrypt with the wrong password or the text was modified, decryption will fail.
+    </div>
+  </div>
+
+<script>
+/** ---------- Helpers: encoding + base64 ---------- **/
+const te = new TextEncoder();
+const td = new TextDecoder();
+
+function toB64(bytes) {
+  let bin = "";
+  bytes.forEach(b => bin += String.fromCharCode(b));
+  return btoa(bin);
+}
+function normalizeB64(b64) {
+  const cleaned = b64.replace(/[\s\r\n]+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = cleaned.length % 4;
+  return pad ? cleaned + "=".repeat(4 - pad) : cleaned;
+}
+function fromB64(b64) {
+  const bin = atob(normalizeB64(b64));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function randomBytes(n) {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return b;
+}
+
+/** ---------- Crypto: PBKDF2 -> AES-GCM key ---------- **/
+async function deriveAesKeyFromPassword(password, salt, iterations) {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    te.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations,
+      hash: "SHA-256"
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 }, // AES-256
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+/** ---------- Encrypt / Decrypt ---------- **/
+async function encryptText(plaintext, password, iterations) {
+  // Recommended sizes: salt 16 bytes, iv 12 bytes for GCM
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+
+  const key = await deriveAesKeyFromPassword(password, salt, iterations);
+  const ptBytes = te.encode(plaintext);
+
+  const ctBuffer = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    ptBytes
+  );
+
+  const ctBytes = new Uint8Array(ctBuffer);
+
+  // Package everything needed to decrypt:
+  return JSON.stringify({
+    v: 1,
+    alg: "AES-GCM",
+    kdf: "PBKDF2",
+    hash: "SHA-256",
+    iter: iterations,
+    salt: toB64(salt),
+    iv: toB64(iv),
+    ct: toB64(ctBytes)
+  });
+}
+
+async function decryptText(cipherPackageJson, password) {
+  let pkg;
+  const trimmed = cipherPackageJson.trim();
+  if (!trimmed) {
+    throw new Error("Ciphertext package is empty.");
+  }
+  try {
+    pkg = JSON.parse(trimmed);
+  } catch {
+    throw new Error("Ciphertext is not valid JSON.");
+  }
+
+  if (!pkg || pkg.alg !== "AES-GCM" || pkg.kdf !== "PBKDF2" || !pkg.ct || !pkg.salt || !pkg.iv || !pkg.iter) {
+    throw new Error("Cipher package is missing required fields.");
+  }
+
+  const salt = fromB64(pkg.salt);
+  const iv = fromB64(pkg.iv);
+  const ct = fromB64(pkg.ct);
+
+  const key = await deriveAesKeyFromPassword(password, salt, Number(pkg.iter));
+
+  let ptBuffer;
+  try {
+    ptBuffer = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv },
+      key,
+      ct
+    );
+  } catch {
+    // AES-GCM authentication failed (wrong password or tampered data)
+    throw new Error("Decryption failed: wrong password or data was modified.");
+  }
+
+  return td.decode(ptBuffer);
+}
+
+/** ---------- UI wiring ---------- **/
+const plainEl = document.getElementById("plain");
+const cipherEl = document.getElementById("cipher");
+const passEl = document.getElementById("password");
+const iterEl = document.getElementById("iterations");
+const statusEl = document.getElementById("status");
+const encBtn = document.getElementById("encBtn");
+const decBtn = document.getElementById("decBtn");
+
+function setStatus(msg, ok=true) {
+  statusEl.textContent = msg;
+  statusEl.className = ok ? "status ok" : "status err";
+}
+
+encBtn.addEventListener("click", async () => {
+  try {
+    if (!crypto?.subtle) throw new Error("WebCrypto not available in this browser/context.");
+    const password = passEl.value;
+    if (!password) throw new Error("Enter a password first.");
+    const iterations = Number(iterEl.value) || 200000;
+
+    setStatus("Encrypting...", true);
+    const pkg = await encryptText(plainEl.value, password, iterations);
+    cipherEl.value = pkg;
+    setStatus("Encrypted successfully.", true);
+  } catch (e) {
+    setStatus(e.message || String(e), false);
+  }
+});
+
+decBtn.addEventListener("click", async () => {
+  try {
+    if (!crypto?.subtle) throw new Error("WebCrypto not available in this browser/context.");
+    const password = passEl.value;
+    if (!password) throw new Error("Enter the password used for encryption.");
+    setStatus("Decrypting...", true);
+    const pt = await decryptText(cipherEl.value, password);
+    plainEl.value = pt;
+    setStatus("Decrypted successfully.", true);
+  } catch (e) {
+    setStatus(e.message || String(e), false);
+  }
+});
+
+document.getElementById("swapBtn").addEventListener("click", () => {
+  const tmp = plainEl.value;
+  plainEl.value = cipherEl.value;
+  cipherEl.value = tmp;
+  setStatus("Swapped plaintext/ciphertext fields.", true);
+});
+
+document.getElementById("copyBtn").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(cipherEl.value);
+    setStatus("Ciphertext copied to clipboard.", true);
+  } catch {
+    setStatus("Copy failed (permissions). Select and copy manually.", false);
+  }
+});
+
+document.getElementById("clearBtn").addEventListener("click", () => {
+  plainEl.value = "";
+  cipherEl.value = "";
+  passEl.value = "";
+  iterEl.value = 200000;
+  setStatus("Cleared.", true);
+});
+</script>
+</body>
+</html>
